@@ -4,7 +4,7 @@ HonestFeed is an interview-scale short-video recommendation system built on Kuai
 
 ## Project status
 
-**Phase 2 — data engineering and feature engineering.** The official KuaiRand-Pure archive is checksum-verified; the reproducible Spark pipeline and leakage-aware Parquet splits are implemented. No recommendation models have been trained and no model results have been produced.
+**Phase 3 — baseline recommendation models.** The leakage-aware Spark pipeline and two free local baselines are implemented. Results are computed from the actual test holdouts and saved locally; model artifacts and generated outputs are excluded from Git.
 
 ## Dataset
 
@@ -41,6 +41,20 @@ ruff check src tests
 
 The pipeline uses local Spark, writes outputs under `data/processed/`, keeps standard and randomized exposure separate, and does not train models. Raw and processed data are excluded from Git.
 
+## Baseline models
+
+After building the processed data, train on normal-exposure training rows and evaluate both normal and randomized test holdouts:
+
+```sh
+SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.baselines
+python -m pytest -q
+ruff check src tests scripts
+```
+
+The baselines are a smoothed video-engagement popularity prior and a hashed sparse logistic model trained with SGD log loss. The target is the duration-aware engagement label. AUC is impression-level; Recall@K and NDCG@K rank logged holdout impressions within `(user_id, source date, tab)` buckets, using only buckets with at least two candidates and one positive. These buckets are not original request slates or a full eligible catalog, so top-K metrics are descriptive rather than catalog-retrieval or causal estimates. The evaluation report records metric support and model convergence.
+
+Local models and metrics are written to `artifacts/baselines/` (`logistic_regression.joblib`, `popularity.json`, and `evaluation.json`). They are intentionally not committed or pushed. See [the baseline evaluation notes](docs/baselines.md) for the candidate-set definition, feature policy, actual results, and limitations.
+
 ## Planned components
 
 - PySpark data preparation and quality checks
@@ -51,7 +65,7 @@ The pipeline uses local Spark, writes outputs under `data/processed/`, keeps sta
 - FastAPI inference service and a lightweight feed UI
 - Docker packaging and reproducible local evaluation
 
-Results will be added only after running and validating the corresponding experiments.
+Two baseline results have been run and are documented; future model results will be added only after running and validating the corresponding experiments.
 
 ## Citation
 
