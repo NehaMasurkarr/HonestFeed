@@ -4,7 +4,7 @@ HonestFeed is an interview-scale short-video recommendation system built on Kuai
 
 ## Project status
 
-**Phase 1 — dataset verification and repository setup.** The official KuaiRand-Pure archive is downloaded, checksum-verified, and locally ignored by Git. No model results have been produced.
+**Phase 2 — data engineering and feature engineering.** The official KuaiRand-Pure archive is checksum-verified; the reproducible Spark pipeline and leakage-aware Parquet splits are implemented. No recommendation models have been trained and no model results have been produced.
 
 ## Dataset
 
@@ -28,6 +28,18 @@ python -m pip install -e '.[data,models,api,dev]'
 ```
 
 The install includes CPU-capable PyTorch and FAISS. On macOS, FAISS is CPU-only; PyTorch's Apple Silicon acceleration is optional and has not been benchmarked for this project.
+
+## Data pipeline
+
+With the verified archive extracted under `data/raw/KuaiRand-Pure/`, build the quality report and Parquet feature tables locally:
+
+```sh
+SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.data
+python -m pytest -q
+ruff check src tests
+```
+
+The pipeline uses local Spark, writes outputs under `data/processed/`, keeps standard and randomized exposure separate, and does not train models. Raw and processed data are excluded from Git.
 
 ## Planned components
 

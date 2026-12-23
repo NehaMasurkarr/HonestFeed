@@ -55,6 +55,82 @@ These are the columns described by the authors for the corresponding CSV familie
 
 The authors describe these as aggregated daily/scenario statistics over about a month. These are historical item aggregates, not contemporaneous interaction features; using them for a future-time prediction can leak future information. Exclude them from a baseline unless their cutoff relative to the target interaction is justified.
 
+## Measured data quality and distributions
+
+The following values were computed from the downloaded CSVs with the local Spark pipeline. Input counts and signal rates below are before exact-row deduplication; output split counts are after it. Quantiles use Spark `percentile_approx` with 10,000 accuracy.
+
+| Input log | Rows | Exact duplicate rows removed | Additional rows sharing `(user_id, video_id, time_ms, tab)` | Users | Videos | Source `date` range |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Standard, 2022-04-08 to 2022-04-21 | 1,141,112 | 15,609 | 16,580 | 26,210 | 7,538 | 20220409–20220421 |
+| Standard, 2022-04-22 to 2022-05-08 | 295,497 | 6,378 | 6,893 | 25,877 | 6,618 | 20220422–20220508 |
+| Randomized, 2022-04-22 to 2022-05-08 | 1,186,059 | 10 | 10 | 27,285 | 7,583 | 20220422–20220508 |
+
+Only exact duplicate rows are removed. Rows that share the event key but differ in other fields are retained; these may represent repeated or conflicting events and should not be silently collapsed. The event-key figure counts rows beyond one distinct key row, not the number of duplicate-key groups. Interaction logs had no missing values across the documented columns. All three dimension tables had unique keys: 27,285 users and 7,583 rows in each video table.
+
+| Feature table | Missing values observed |
+| --- | --- |
+| User snapshot | `onehot_feat4`: 874; each of `onehot_feat12`–`onehot_feat17`: 714 |
+| Basic video metadata | `video_duration`: 239; `music_type`: 203; `tag`: 96 |
+| Monthly video statistics | None |
+
+Missing side-table values are preserved, with per-field missing indicators added to user features. No fill values are treated as observed values.
+
+### Feedback rates in the raw logs
+
+Rates are percentages of rows and are reported separately by source. In particular, `is_click` is not directly comparable across all UI scenarios, per the authors' definition.
+
+| Signal | Standard early | Standard late | Randomized |
+| --- | ---: | ---: | ---: |
+| `is_click` | 46.345% | 44.500% | 17.616% |
+| `long_view` | 33.662% | 31.338% | 8.496% |
+| `is_like` | 1.868% | 1.771% | 0.480% |
+| `is_follow` | 0.101% | 0.133% | 0.026% |
+| `is_comment` | 0.257% | 0.246% | 0.035% |
+| `is_forward` | 0.100% | 0.083% | 0.034% |
+| `is_hate` | 0.042% | 0.078% | 0.114% |
+| `is_profile_enter` | 2.539% | 1.869% | 0.556% |
+
+The source logs contain 24,076 / 4,798 / 36,920 zero-duration rows (early standard / late standard / randomized). Positive-duration rows whose `long_view` differs from the authors' published duration rule number 2,688 / 732 / 1,208. These observations are preserved: the pipeline emits the original flag and a separate rule-derived label rather than silently replacing one with the other. Logged `is_click` and the documented valid-play rule also differ on 21,734 / 4,825 / 5,738 rows; this is not treated as a data error because the authors define `is_click` differently across interfaces.
+
+`play_time_ms > duration_ms` occurs in 193,736 / 44,874 / 74,841 rows respectively. These are retained, not assumed to be corrupt: watch ratio is emitted both uncapped and capped at 1.0 so later experiments can choose deliberately. Duration quantiles (min, p50, p90, p99, max), in milliseconds:
+
+| Source | `duration_ms` | `play_time_ms` |
+| --- | --- | --- |
+| Standard early | 0, 70,233, 235,766, 420,483, 1,177,720 | 0, 4,970, 69,752, 213,008, 964,774 |
+| Standard late | 0, 69,708, 253,833, 457,360, 1,177,720 | 0, 4,674, 62,398, 206,464, 898,147 |
+| Randomized | 0, 76,833, 232,966, 507,666, 1,177,720 | 0, 2,091, 12,996, 91,272, 1,023,809 |
+
+The source `date` and `time_ms` disagree with a Shanghai-local rendering for 9,210 / 2,716 / 8,627 rows. Both source fields are preserved; `time_ms` alone determines event ordering and split membership, while the original `date` is used as the logged event-date feature. This discrepancy is reported rather than corrected by assuming a timezone convention.
+
+## Pipeline outputs and feature definitions
+
+Run `SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.data` from the repository root after extraction. The pipeline uses local Spark and writes ignored, reproducible outputs under `data/processed/`:
+
+- `interactions/normal/` and `interactions/randomized/`, each partitioned by `split` in Parquet.
+- `user_features/` and `video_features/` as Parquet side tables.
+- `data_quality_report.json`, containing source profiles, duplicate/missing counts, signal rates, daily/tab counts, cutoff values, and output row counts.
+
+Interaction outputs retain IDs, source fields, `exposure_type`, `source_log`, `date`, `hourmin`, `time_ms`, and `duration_ms`. Added non-label features are `event_date` (parsed source date), `event_hour` (the leading hour component of `hourmin`), `duration_seconds`, `watch_ratio`, and `capped_watch_ratio`. The raw `hourmin` is retained because its detailed encoding is not fully specified by the docs.
+
+All same-row outcomes are named `label_*`: logged feedback (`label_is_click`, `label_is_like`, `label_is_follow`, `label_is_comment`, `label_is_forward`, `label_is_hate`, `label_long_view`, `label_is_profile_enter`), raw `label_watch_time_ms`, plus `label_completion`, `label_valid_play`, and `label_duration_engaged`. Completion means play time at least the positive duration. Valid play follows the authors' rule (`play_time_ms >= duration_ms` for durations at most 7,000 ms; otherwise `play_time_ms > 7,000 ms`). Duration-engaged follows the documented long-view rule (at most 18,000 ms: play at least duration; longer: play at least 18,000 ms). These two derived labels are null for zero duration. The observed `long_view` is retained separately as `label_long_view`; its mismatches with the derived rule are recorded above.
+
+Historical features are `user_history_count`, `user_history_engagement_rate`, `user_history_watch_ratio`, and the analogous `video_history_*` fields. Spark range windows end at `time_ms - 1`, so only strictly earlier timestamps contribute. Events tied at the current timestamp are excluded together; later events cannot affect an earlier row. Histories are partitioned by exposure group. Counts are zero when no history exists; history rates remain null until prior values exist.
+
+User features are a separately written snapshot table with numeric/categorical source fields, per-field missing indicators, and `follow_fan_ratio`. Video features are a separately written table from basic metadata with duration seconds, aspect ratio, tag count, and parsed upload date. Neither snapshot table is joined into interaction rows: the source does not give point-in-time availability for these snapshots, so doing so could introduce temporal leakage. Monthly `video_features_statistic_pure.csv` is profiled but not transformed into model inputs or joined, because it has no row-level as-of timestamp and may include future behavior.
+
+## Chronological split and exposure evaluation
+
+The shared boundaries are 70% and 85% of elapsed timestamp span from the minimum to maximum `time_ms` in the overlapping standard-late and randomized logs. The older standard-only log necessarily falls in training. Boundaries are label-independent and shared across exposure groups; the current values are 1,651,583,421,545 ms (2022-05-03 UTC date) and 1,651,804,276,054 ms (2022-05-06 UTC date). Split predicates are train `time_ms <= train_cutoff`, validation `train_cutoff < time_ms <= validation_cutoff`, and test `time_ms > validation_cutoff`.
+
+| Exposure | Train | Validation | Test | Total after exact deduplication |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 1,338,902 | 36,599 | 39,121 | 1,414,622 |
+| Randomized | 641,975 | 249,785 | 294,289 | 1,186,049 |
+
+Row proportions differ substantially even with shared calendar-time boundaries: the randomized log's event volume increases later, while the normal data includes a large early training-only period. Do not compare metrics without reporting support, calendar window, user/item coverage, and uncertainty; the normal holdout is much smaller. Random intervention supports a useful exposure-bias comparison, but this dataset does not provide logged propensity values in these CSVs. A comparison is not automatically a causal estimate or unbiased policy value. A later evaluation must define the target population and candidate eligibility, verify intervention/randomization assumptions, account for time and policy differences, and avoid combining the exposure groups by default. No propensity-weighted or causal metric is computed in this phase.
+
+The pipeline uses timestamp order and point-in-time interaction history, but does not claim that the un-timestamped user/video side snapshots are safe for temporal modeling. No models have been trained.
+
 The authors separately list supplementary caption and video-category CSVs on a newer Zenodo record. They are not part of the six-file Pure archive and are not needed for this phase.
 
 ## Compute and implementation constraints
