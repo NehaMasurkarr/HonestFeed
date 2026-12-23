@@ -4,7 +4,7 @@ HonestFeed is an interview-scale short-video recommendation system built on Kuai
 
 ## Project status
 
-**Phase 3 — baseline recommendation models.** The leakage-aware Spark pipeline and two free local baselines are implemented. Results are computed from the actual test holdouts and saved locally; model artifacts and generated outputs are excluded from Git.
+**Phase 4 — two-tower retrieval.** The PyTorch retriever, FAISS catalog index, holdout evaluation, and actual results are implemented and documented. Trained weights, indexes, and generated result files stay local and are excluded from Git.
 
 ## Dataset
 
@@ -27,7 +27,7 @@ python -m pip install --upgrade pip
 python -m pip install -e '.[data,models,api,dev]'
 ```
 
-The install includes CPU-capable PyTorch and FAISS. On macOS, FAISS is CPU-only; PyTorch's Apple Silicon acceleration is optional and has not been benchmarked for this project.
+The install includes CPU-capable PyTorch and FAISS. On macOS, FAISS is CPU-only; this run used PyTorch's MPS backend, with `--device cpu` available as a fallback.
 
 ## Data pipeline
 
@@ -55,17 +55,26 @@ The baselines are a smoothed video-engagement popularity prior and a hashed spar
 
 Local models and metrics are written to `artifacts/baselines/` (`logistic_regression.joblib`, `popularity.json`, and `evaluation.json`). They are intentionally not committed or pushed. See [the baseline evaluation notes](docs/baselines.md) for the candidate-set definition, feature policy, actual results, and limitations.
 
-## Planned components
+## Two-tower retrieval
 
-- PySpark data preparation and quality checks
-- Popularity and logistic-regression baselines
-- PyTorch two-tower candidate retrieval with FAISS
+After building processed data and baseline results, train the two-tower model on normal-exposure training rows and evaluate both test exposure groups:
+
+```sh
+SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.retrieval
+python -m pytest -q
+ruff check src tests scripts
+```
+
+Training samples observed non-engaged normal impressions as negatives; defaults target 30,000 positives and a 1:4 positive-to-negative ratio. Spark's seeded Bernoulli sampler can return slightly different counts around those targets. The device defaults to MPS/CUDA when available and otherwise CPU; force CPU with `--device cpu`. Outputs are written under ignored `artifacts/retrieval/`: `two_tower.pt`, `videos.faiss`, `catalog.json`, and `evaluation.json`. Logged-bucket ranking metrics use the same candidate grouping as the baselines; separate FAISS full-catalog positive-retrieval metrics rank against all 7,583 videos. Both protocols and their limitations are described in [docs/retrieval.md](docs/retrieval.md).
+
+## Next components
+
 - Multi-task ranking and duration-aware watch-time prediction
 - Separate analysis of normal and randomized exposure
 - FastAPI inference service and a lightweight feed UI
 - Docker packaging and reproducible local evaluation
 
-Two baseline results have been run and are documented; future model results will be added only after running and validating the corresponding experiments.
+Measured baseline and retrieval results are documented in [docs/baselines.md](docs/baselines.md) and [docs/retrieval.md](docs/retrieval.md). Full-catalog retrieval Recall@100 is low in this run; the logged-bucket comparison is not a substitute for full-catalog retrieval quality.
 
 ## Citation
 
