@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.conda/
+venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Data and model artifacts
+/data/raw/*
+!/data/raw/README.md
+/data/processed/*
+!/data/processed/README.md
+/artifacts/*
+!/artifacts/README.md
+*.parquet
+*.pt
+*.pth
+*.ckpt
+*.faiss
+
+# Spark and experiment outputs
+.sparkStaging/
+metastore_db/
+derby.log
+mlruns/
+
+# Frontend / build outputs
+node_modules/
+dist/
+build/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# VS Code extension runtime state
+.github/modernize/.runtime/
