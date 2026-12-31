@@ -17,7 +17,7 @@ Recommenders are usually tested on data that an earlier recommender produced, wh
 | Ranker NDCG@10 | 0.851 | 0.609 |
 | Logistic regression NDCG@10 | 0.844 | 0.620 |
 
-- Training against sampled catalog videos raised retrieval Recall@100 on normal traffic from 0.9% to 23.3%.
+- Training on more data, against videos sampled from the whole catalog, raised retrieval Recall@100 on normal traffic from 0.9% to 23.3%.
 - The neural ranker orders videos better than logistic regression on normal traffic, but worse on random traffic.
 - The ranker predicts a 30% long-view rate on random traffic, where the real rate is 9%. On normal traffic it predicts 31.4% against 31.5%.
 

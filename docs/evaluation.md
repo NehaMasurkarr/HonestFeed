@@ -32,7 +32,7 @@ Ranker minus logistic regression: AUC -0.005 (-0.007 to -0.003), NDCG@10 0.007 (
 
 Ranker minus logistic regression: AUC -0.018 (-0.022 to -0.015), NDCG@10 -0.011 (-0.014 to -0.007).
 
-On normal traffic the ranker orders each bucket better than logistic regression, with slightly lower AUC. On randomized traffic it is worse on both. The larger model has learned patterns that depend on what the old recommender chose to show.
+On normal traffic the ranker orders each bucket better than logistic regression, with slightly lower AUC. On randomized traffic it is worse on both. One likely reason is that a larger model picks up more of the habits of the recommender that produced the training data, but this test does not prove it.
 
 ## Exposure bias
 
