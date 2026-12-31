@@ -21,9 +21,14 @@ models = [
   "joblib>=1.4,<2",
   "torch>=2.4,<3",
 ]
+serve = [
+  "faiss-cpu>=1.8,<2",
+  "numpy>=1.26",
+  "torch>=2.4,<3",
+]
 api = [
   "fastapi>=0.115,<1",
-  "pydantic-settings>=2.5,<3",
+  "pydantic>=2.5,<3",
   "uvicorn[standard]>=0.30,<1",
 ]
 dev = [
