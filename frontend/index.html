@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HonestFeed</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>HonestFeed</h1>
+    <label>User <select id="user"></select></label>
+    <button id="reset" type="button">Reset session</button>
+  </header>
+  <main>
+    <section id="player" aria-live="polite">
+      <div id="screen"><span id="title">Loading</span><span id="length"></span></div>
+      <progress id="progress" max="1" value="0"></progress>
+      <div class="actions">
+        <button id="skip" type="button">Skip</button>
+        <button id="finish" type="button">Watch to end</button>
+      </div>
+      <dl id="predictions"></dl>
+    </section>
+    <aside>
+      <h2>Up next</h2>
+      <ol id="queue"></ol>
+      <h2>Viewer history</h2>
+      <p id="history">No views in this session yet.</p>
+    </aside>
+  </main>
+  <p class="note">KuaiRand-Pure has no video files, so each card stands in for a video.
+    One second here plays ten seconds of video.</p>
+  <script src="app.js"></script>
+</body>
+</html>
