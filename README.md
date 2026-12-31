@@ -1,81 +1,91 @@
 # HonestFeed
 
-HonestFeed is an interview-scale short-video recommendation system built on KuaiRand-Pure. The project will demonstrate data preparation, candidate retrieval, ranking, exposure-aware evaluation, and feed serving without paid services.
+HonestFeed is a short-video recommender built on [KuaiRand-Pure](https://kuairand.com/), a public dataset of 2.6 million interactions from the Kuaishou app. It finds candidate videos, ranks them, and serves them in a small web feed.
 
-## Project status
+Recommenders are usually tested on data that an earlier recommender produced, which can make a model look better than it is. KuaiRand also logged videos shown at random, so every model here is tested on both kinds of traffic.
 
-**Phase 5 — multi-task ranking.** A PyTorch ranker predicts watch time, likes and long views and reranks FAISS candidates. [Training and evaluation](docs/ranking.md) covers validation selection and separate normal and randomized holdouts. Checkpoints and generated reports stay local.
+![The feed, showing the current video, predictions and the queue](docs/feed.png)
 
-## Dataset
+## Results
 
-KuaiRand-Pure is the compact KuaiRand variant: a 47.4 MB archive containing about 194 MB of extracted CSV data. It covers roughly 27K users and 7.6K candidate videos. See [the verified dataset notes](docs/dataset.md) for the official URLs, checksum, CSV headers, license discrepancy, and limitations.
+| Test on held-out days | Normal traffic | Random traffic |
+| --- | ---: | ---: |
+| Retrieval, correct video in top 100 of 7,583 | 23.3% | 3.3% |
+| Most engaged videos, same test | 20.5% | 2.8% |
+| Ranker AUC for long views | 0.747 | 0.674 |
+| Logistic regression AUC | 0.752 | 0.693 |
+| Ranker NDCG@10 | 0.851 | 0.609 |
+| Logistic regression NDCG@10 | 0.844 | 0.620 |
 
-Download the archive from the [official Zenodo record](https://zenodo.org/records/10439422) or its direct file URL:
+- Training against sampled catalog videos raised retrieval Recall@100 on normal traffic from 0.9% to 23.3%.
+- The neural ranker orders videos better than logistic regression on normal traffic, but worse on random traffic.
+- The ranker predicts a 30% long-view rate on random traffic, where the real rate is 9%. On normal traffic it predicts 31.4% against 31.5%.
 
-`https://zenodo.org/records/10439422/files/KuaiRand-Pure.tar.gz`
+[Evaluation](docs/evaluation.md) has the 95% confidence intervals and the limits of these tests.
 
-Do not commit dataset files. Place extracted files under `data/raw/`.
+## How it works
 
-## Local setup
+1. **Data:** PySpark cleans the logs, builds user and video history from earlier events only, and splits by time.
+2. **Retrieval:** a PyTorch two-tower model and a FAISS index pick 100 candidates.
+3. **Ranking:** one network predicts watch time, likes and long views. Watch time is learned relative to video length, so long videos are not favored just for being long.
+4. **Feed:** FastAPI serves the recommendations. Each view updates the user's history, and the page refreshes the queue every three videos.
 
-Requires Python 3.11 or 3.12 and Java 11+ for PySpark. Create and activate an isolated environment, then install the project and its development dependencies:
+## Setup
+
+You need Python 3.11 or 3.12 and Java 11 or newer.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e '.[data,models,api,dev]'
+pip install -e '.[data,models,api,dev]'
 ```
 
-The install includes CPU-capable PyTorch and FAISS. On macOS, FAISS is CPU-only; this run used PyTorch's MPS backend, with `--device cpu` available as a fallback.
+Download [KuaiRand-Pure.tar.gz](https://zenodo.org/records/10439422/files/KuaiRand-Pure.tar.gz) (47 MB) and extract it into `data/raw/`.
 
-## Data pipeline
+## Train
 
-With the verified archive extracted under `data/raw/KuaiRand-Pure/`, build the quality report and Parquet feature tables locally:
+Run these in order. Data, models and reports stay local and are not committed.
 
 ```sh
-SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.data
-python -m pytest -q
-ruff check src tests
+export SPARK_LOCAL_IP=127.0.0.1
+python -m honestfeed.data
+python -m honestfeed.baselines
+python -m honestfeed.retrieval
+python -m honestfeed.ranking
+python -m honestfeed.evaluation
+python -m honestfeed.api.export
 ```
 
-The pipeline uses local Spark, writes outputs under `data/processed/`, keeps standard and randomized exposure separate, and does not train models. Raw and processed data are excluded from Git.
+## Run the feed
 
-## Baseline models
-
-After building the processed data, train on normal-exposure training rows and evaluate both normal and randomized test holdouts:
+After training, use either command and open http://localhost:8000.
 
 ```sh
-SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.baselines
+uvicorn honestfeed.api.app:app
+docker compose up --build
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/feed/{user_id}` | Ranked videos the user has not seen. New users get popular videos. |
+| `POST /api/views` | Record a view and update the user's history |
+| `DELETE /api/sessions/{user_id}` | Clear the session |
+| `GET /api/users` | Sample user IDs |
+| `GET /api/health` | Status |
+
+API documentation is at `/docs`. Sessions are kept in memory and are lost on restart.
+
+## Tests
+
+```sh
 python -m pytest -q
 ruff check src tests scripts
 ```
 
-The baselines are a smoothed video-engagement popularity prior and a hashed sparse logistic model trained with SGD log loss. The target is the duration-aware engagement label. AUC is impression-level; Recall@K and NDCG@K rank logged holdout impressions within `(user_id, source date, tab)` buckets, using only buckets with at least two candidates and one positive. These buckets are not original request slates or a full eligible catalog, so top-K metrics are descriptive rather than catalog-retrieval or causal estimates. The evaluation report records metric support and model convergence.
+## More detail
 
-Local models and metrics are written to `artifacts/baselines/` (`logistic_regression.joblib`, `popularity.json`, and `evaluation.json`). They are intentionally not committed or pushed. See [the baseline evaluation notes](docs/baselines.md) for the candidate-set definition, feature policy, actual results, and limitations.
-
-## Two-tower retrieval
-
-After building processed data and baseline results, train the two-tower model on normal-exposure training rows and evaluate both test exposure groups:
-
-```sh
-SPARK_LOCAL_IP=127.0.0.1 python -m honestfeed.retrieval
-python -m pytest -q
-ruff check src tests scripts
-```
-
-Training samples observed non-engaged normal impressions as negatives; defaults target 30,000 positives and a 1:4 positive-to-negative ratio. Spark's seeded Bernoulli sampler can return slightly different counts around those targets. The device defaults to MPS/CUDA when available and otherwise CPU; force CPU with `--device cpu`. Outputs are written under ignored `artifacts/retrieval/`: `two_tower.pt`, `videos.faiss`, `catalog.json`, and `evaluation.json`. Logged-bucket ranking metrics use the same candidate grouping as the baselines; separate FAISS full-catalog positive-retrieval metrics rank against all 7,583 videos. Both protocols and their limitations are described in [docs/retrieval.md](docs/retrieval.md).
-
-## Multi-task ranking
-
-After retrieval training, run the [Phase 5 CPU command](docs/ranking.md). The workflow compares retrieval objectives, selects a ranker checkpoint on validation and evaluates both test exposure groups. For tests on macOS, use `OMP_NUM_THREADS=1 python -m pytest -q`.
-
-## Next components
-
-- FastAPI inference service and a lightweight feed UI
-- Docker packaging and reproducible local evaluation
+[Dataset](docs/dataset.md), [baselines](docs/baselines.md), [retrieval](docs/retrieval.md), [ranking](docs/ranking.md), [evaluation](docs/evaluation.md)
 
 ## Citation
 
-Gao et al., “KuaiRand: An Unbiased Sequential Recommendation Dataset with Randomly Exposed Videos,” CIKM 2022. DOI: [10.1145/3511808.3557624](https://doi.org/10.1145/3511808.3557624).
+Gao et al., "KuaiRand: An Unbiased Sequential Recommendation Dataset with Randomly Exposed Videos", CIKM 2022. DOI: [10.1145/3511808.3557624](https://doi.org/10.1145/3511808.3557624). See the [dataset notes](docs/dataset.md#licensing-and-attribution) for license terms.
