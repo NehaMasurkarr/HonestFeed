@@ -8,7 +8,10 @@ import numpy as np
 import torch
 from torch import nn
 
-RANKING_DENSE_FEATURES = 9
+RANKING_DENSE_FEATURES = 7
+TAB_COUNT = 15
+HOUR_COUNT = 24
+DURATION_BUCKETS = 24
 DEFAULT_RANKING_EMBEDDING_DIM = 32
 DEFAULT_SHARED_DIM = 128
 
@@ -28,31 +31,45 @@ class MultiTaskRanker(nn.Module):
         self.shared_dim = shared_dim
         self.user_embedding = nn.Embedding(user_count, embedding_dim)
         self.video_embedding = nn.Embedding(video_count, embedding_dim)
+        self.tab_embedding = nn.Embedding(TAB_COUNT, 8)
+        self.hour_embedding = nn.Embedding(HOUR_COUNT, 4)
+        self.duration_embedding = nn.Embedding(DURATION_BUCKETS, 8)
+        self.dense_norm = nn.BatchNorm1d(RANKING_DENSE_FEATURES)
         self.shared = nn.Sequential(
-            nn.Linear(embedding_dim * 2 + RANKING_DENSE_FEATURES, shared_dim),
+            nn.Linear(embedding_dim * 2 + RANKING_DENSE_FEATURES + 20, shared_dim),
             nn.ReLU(),
-            nn.Dropout(0.1),
+            nn.Dropout(0.2),
             nn.Linear(shared_dim, shared_dim // 2),
             nn.ReLU(),
         )
         self.watch_time_head = nn.Linear(shared_dim // 2, 1)
         self.like_head = nn.Linear(shared_dim // 2, 1)
         self.long_view_head = nn.Linear(shared_dim // 2, 1)
-        nn.init.normal_(self.user_embedding.weight, std=0.05)
-        nn.init.normal_(self.video_embedding.weight, std=0.05)
+        for table in (
+            self.user_embedding,
+            self.video_embedding,
+            self.tab_embedding,
+            self.hour_embedding,
+            self.duration_embedding,
+        ):
+            nn.init.normal_(table.weight, std=0.02)
 
     def forward(
         self,
         user_ids: torch.Tensor,
         video_ids: torch.Tensor,
         dense_features: torch.Tensor,
+        context_ids: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         representation = self.shared(
             torch.cat(
                 (
                     self.user_embedding(user_ids),
                     self.video_embedding(video_ids),
-                    dense_features,
+                    self.dense_norm(dense_features),
+                    self.tab_embedding(context_ids[:, 0]),
+                    self.hour_embedding(context_ids[:, 1]),
+                    self.duration_embedding(context_ids[:, 2]),
                 ),
                 dim=-1,
             )
@@ -90,8 +107,6 @@ def dense_feature_array(rows: Any) -> np.ndarray:
         / 10.0
     )
     duration = np.maximum(np.asarray(rows["duration_ms"], dtype=np.float32), 0.0) / 1000.0
-    tab = np.asarray(rows["tab"], dtype=np.float32) / 14.0
-    hour = np.asarray(rows["event_hour"], dtype=np.float32) / 23.0
     return np.column_stack(
         (
             np.log1p(user_count),
@@ -101,10 +116,17 @@ def dense_feature_array(rows: Any) -> np.ndarray:
             video_engagement,
             video_watch,
             np.log1p(duration),
-            tab,
-            hour,
         )
     ).astype(np.float32, copy=False)
+
+
+def context_id_array(rows: Any) -> np.ndarray:
+    """Tab, hour and duration bucket (two buckets per doubling of duration)."""
+    duration = np.maximum(np.asarray(rows["duration_ms"], dtype=np.float32), 0.0) / 1000.0
+    bucket = np.minimum(np.log2(duration + 1.0) * 2.0, DURATION_BUCKETS - 1)
+    tab = np.clip(np.asarray(rows["tab"], dtype=np.int64), 0, TAB_COUNT - 1)
+    hour = np.clip(np.asarray(rows["event_hour"], dtype=np.int64), 0, HOUR_COUNT - 1)
+    return np.column_stack((tab, hour, bucket.astype(np.int64)))
 
 
 def duration_aware_watch_target(
@@ -131,3 +153,15 @@ def predicted_watch_seconds(
 ) -> np.ndarray:
     ratio = np.clip(np.expm1(np.asarray(watch_log_ratio)), 0.0, max_ratio)
     return ratio * np.asarray(duration_ms, dtype=np.float32) / 1000.0
+
+
+def blend_scores(
+    long_view_logit: np.ndarray, similarity: np.ndarray, retrieval_weight: float
+) -> np.ndarray:
+    """Combine P(long view | shown) with how well the video matches the user."""
+    return long_view_logit + retrieval_weight * 10.0 * similarity
+
+
+def class_probability(logit: np.ndarray, positive_weight: float) -> np.ndarray:
+    """Undo the class weight used in training, then apply the sigmoid."""
+    return 1.0 / (1.0 + np.exp(-(np.asarray(logit) - np.log(positive_weight))))

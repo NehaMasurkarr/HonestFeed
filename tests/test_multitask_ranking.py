@@ -20,7 +20,8 @@ def test_shared_trunk_produces_three_differentiable_task_heads():
     predictions = model(
         torch.tensor([1, 2]),
         torch.tensor([3, 4]),
-        torch.zeros((2, 9), dtype=torch.float32),
+        torch.zeros((2, 7), dtype=torch.float32),
+        torch.zeros((2, 3), dtype=torch.long),
     )
     sum(value.sum() for value in predictions.values()).backward()
 
@@ -67,7 +68,7 @@ def test_dense_rank_features_exclude_same_row_outcomes():
     changed_outcomes = dict(features)
     changed_outcomes.update(label_is_like=[0], label_duration_engaged=[0], label_watch_time_ms=[1])
 
-    assert matrix.shape == (1, 9)
+    assert matrix.shape == (1, 7)
     assert np.array_equal(matrix, dense_feature_array(pd.DataFrame(changed_outcomes)))
 
 

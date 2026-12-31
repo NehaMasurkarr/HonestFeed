@@ -23,6 +23,8 @@ from torch import nn
 from honestfeed.baselines.models import DEFAULT_K_VALUES, TARGET, _ranking_metrics
 from honestfeed.ranking.multitask import (
     MultiTaskRanker,
+    blend_scores,
+    context_id_array,
     dense_feature_array,
     duration_aware_watch_target,
     predicted_watch_seconds,
@@ -49,6 +51,10 @@ RANK_COLUMNS = (
     "video_history_engagement_rate",
     "video_history_watch_ratio",
 )
+# Weight on 10 * cosine similarity when blending retrieval into the final score.
+RETRIEVAL_WEIGHTS = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0)
+# Likes are rare, so their weighted loss is noisy and is scaled down.
+LIKE_LOSS_WEIGHT = 0.2
 USER_HISTORY_COLUMNS = (
     "user_history_count",
     "user_history_engagement_rate",
@@ -96,6 +102,7 @@ def _predict(
     user_ids = frame["user_id"].to_numpy(dtype=np.int64)
     video_ids = frame["video_id"].to_numpy(dtype=np.int64)
     dense = dense_feature_array(frame)
+    context = context_id_array(frame)
     outputs: dict[str, list[np.ndarray]] = {
         "watch_log_ratio": [],
         "like_logit": [],
@@ -108,7 +115,8 @@ def _predict(
             users = torch.as_tensor(user_ids[start:end], dtype=torch.long, device=device)
             videos = torch.as_tensor(video_ids[start:end], dtype=torch.long, device=device)
             features = torch.as_tensor(dense[start:end], dtype=torch.float32, device=device)
-            prediction = model(users, videos, features)
+            context_ids = torch.as_tensor(context[start:end], device=device)
+            prediction = model(users, videos, features, context_ids)
             for name in outputs:
                 outputs[name].append(prediction[name].detach().cpu().numpy())
     return {name: np.concatenate(values) for name, values in outputs.items()}
@@ -216,7 +224,7 @@ def _epoch_loss(
         pos_weight=long_pos_weight,
         reduction="sum",
     ) / long_mask.sum().clamp_min(1)
-    total = watch_loss + like_loss + long_loss
+    total = watch_loss + LIKE_LOSS_WEIGHT * like_loss + long_loss
     return total, {
         "watch_smooth_l1": float(watch_loss.detach().cpu()),
         "like_bce_weighted": float(like_loss.detach().cpu()),
@@ -236,6 +244,7 @@ def _tensor_data(
             frame["video_id"].to_numpy(dtype=np.int64), dtype=torch.long, device=device
         ),
         "features": torch.as_tensor(dense_feature_array(frame), device=device),
+        "context_ids": torch.as_tensor(context_id_array(frame), device=device),
         "watch": torch.as_tensor(target["watch"], device=device),
         "watch_mask": torch.as_tensor(target["watch_mask"], device=device),
         "like": torch.as_tensor(target["like"], device=device),
@@ -260,9 +269,9 @@ def fit_ranker(
     user_count: int,
     video_count: int,
     *,
-    max_train_rows: int = 250_000,
-    epochs: int = 8,
-    batch_size: int = 2048,
+    max_train_rows: int = 1_500_000,
+    epochs: int = 4,
+    batch_size: int = 4096,
     seed: int = 42,
     device_name: str = "auto",
 ) -> tuple[MultiTaskRanker, torch.device, dict[str, Any], float]:
@@ -281,7 +290,7 @@ def fit_ranker(
     mean_watch_ratio = float(np.expm1(watch_targets).mean()) if watch_targets.size else 0.0
 
     model = MultiTaskRanker(user_count, video_count).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=8e-4, weight_decay=1e-5)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-5)
     rng = np.random.default_rng(seed)
     best_state: dict[str, torch.Tensor] | None = None
     best_score = -1.0
@@ -296,7 +305,9 @@ def fit_ranker(
             indices = torch.as_tensor(order[start : start + batch_size], device=device)
             batch = {name: value[indices] for name, value in train_data.items()}
             optimizer.zero_grad(set_to_none=True)
-            predictions = model(batch["user_ids"], batch["video_ids"], batch["features"])
+            predictions = model(
+                batch["user_ids"], batch["video_ids"], batch["features"], batch["context_ids"]
+            )
             loss, _ = _epoch_loss(predictions, batch, like_pos_weight, long_pos_weight)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
@@ -386,6 +397,7 @@ def rerank_faiss_positive_queries(
     *,
     retrieve_k: int = 100,
     batch_size: int = 128,
+    retrieval_weight: float = 0.0,
 ) -> dict[str, Any]:
     retrieve_k = min(retrieve_k, index.ntotal)
     rows = positive_rows.where(F.col(TARGET) == 1).select(
@@ -405,7 +417,14 @@ def rerank_faiss_positive_queries(
             pending.append(row)
             if len(pending) == batch_size:
                 metrics = _rerank_batch(
-                    model, retriever, index, catalog_features, pending, device, retrieve_k
+                    model,
+                    retriever,
+                    index,
+                    catalog_features,
+                    pending,
+                    device,
+                    retrieve_k,
+                    retrieval_weight,
                 )
                 retrieved_positive += metrics[0]
                 post_rerank_top10 += metrics[1]
@@ -413,13 +432,21 @@ def rerank_faiss_positive_queries(
                 pending = []
         if pending:
             metrics = _rerank_batch(
-                model, retriever, index, catalog_features, pending, device, retrieve_k
+                model,
+                retriever,
+                index,
+                catalog_features,
+                pending,
+                device,
+                retrieve_k,
+                retrieval_weight,
             )
             retrieved_positive += metrics[0]
             post_rerank_top10 += metrics[1]
             conditional_ranks.extend(metrics[2])
     return {
-        "candidate_generation": f"FAISS top {retrieve_k}, reranked by long-view head",
+        "candidate_generation": f"FAISS top {retrieve_k}, reranked by blended score",
+        "retrieval_weight": retrieval_weight,
         "positive_queries": total,
         "faiss_positive_recall_at_100": retrieved_positive / total,
         "positive_targets_found": retrieved_positive,
@@ -446,6 +473,7 @@ def _rerank_batch(
     rows: list[Any],
     device: torch.device,
     retrieve_k: int,
+    retrieval_weight: float = 0.0,
 ) -> tuple[int, int, list[int]]:
     user_ids = torch.as_tensor(
         [int(row["user_id"]) for row in rows], dtype=torch.long, device=device
@@ -458,7 +486,7 @@ def _rerank_batch(
         device=device,
     )
     query_vectors = retriever.encode_users(user_ids, user_history).cpu().numpy().astype(np.float32)
-    video_ids = index.search(query_vectors, retrieve_k)[1]
+    similarity, video_ids = index.search(query_vectors, retrieve_k)
     flat_ids = video_ids.reshape(-1)
     query_users = np.repeat(np.asarray([int(row["user_id"]) for row in rows]), retrieve_k)
     item_history = catalog_features["history"][flat_ids]
@@ -484,10 +512,11 @@ def _rerank_batch(
         }
     )
     dense = torch.as_tensor(dense_feature_array(contexts), device=device)
+    context_ids = torch.as_tensor(context_id_array(contexts), device=device)
     model_users = torch.as_tensor(query_users, dtype=torch.long, device=device)
     model_videos = torch.as_tensor(flat_ids, dtype=torch.long, device=device)
-    scores = model(model_users, model_videos, dense)["long_view_logit"].cpu().numpy()
-    scores = scores.reshape(len(rows), retrieve_k)
+    scores = model(model_users, model_videos, dense, context_ids)["long_view_logit"].cpu().numpy()
+    scores = blend_scores(scores.reshape(len(rows), retrieve_k), similarity, retrieval_weight)
     found = 0
     top10 = 0
     reranked_ranks = []
@@ -518,11 +547,11 @@ def run_phase5(
     *,
     device_name: str = "auto",
     seed: int = 42,
-    retrieval_positive_targets: tuple[int, ...] = (30_000, 90_000),
+    retrieval_positive_targets: tuple[int, ...] = (30_000, 90_000, 220_000),
     retrieval_epochs: int = 5,
-    ranking_rows: int = 250_000,
-    ranking_epochs: int = 8,
-    batch_size: int = 2048,
+    ranking_rows: int = 1_500_000,
+    ranking_epochs: int = 4,
+    batch_size: int = 4096,
     phase4_checkpoint: Path = Path("artifacts/retrieval/two_tower.pt"),
     phase4_index: Path = Path("artifacts/retrieval/videos.faiss"),
     baseline_report: Path = Path("artifacts/baselines/evaluation.json"),
@@ -580,6 +609,20 @@ def run_phase5(
         device_name=str(device),
     )
     catalog_rank_features = build_catalog_rank_features(train, video_count)
+    blend_trials = {
+        weight: rerank_faiss_positive_queries(
+            model,
+            retriever,
+            index,
+            catalog_rank_features,
+            validation,
+            rank_device,
+            retrieval_weight=weight,
+        )["reranked_recall_at_10"]
+        for weight in RETRIEVAL_WEIGHTS
+    }
+    retrieval_weight = max(blend_trials, key=blend_trials.get)
+    print(f"Blend weight {retrieval_weight}: {blend_trials}", flush=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
@@ -593,6 +636,8 @@ def run_phase5(
             "seed": seed,
             "tasks": ["duration_aware_watch_time", "like", "duration_engaged_long_view"],
             "catalog_features": {k: torch.from_numpy(v) for k, v in catalog_rank_features.items()},
+            "positive_weights": fit_info["positive_weights"],
+            "retrieval_weight": retrieval_weight,
             "selected_retriever": tuning["selected_trial"],
         },
         output_dir / "ranker.pt",
@@ -628,6 +673,7 @@ def run_phase5(
             catalog_rank_features,
             retrieval_test,
             rank_device,
+            retrieval_weight=retrieval_weight,
         )
         baseline_metrics = baseline["evaluation"]["holdouts"][exposure]["metrics"]
         previous_pair_metrics = previous_retrieval["holdouts"][exposure]["impression_metrics"]
@@ -682,6 +728,11 @@ def run_phase5(
             "device": str(rank_device),
         },
         "retrieval_tuning": tuning,
+        "score_blending": {
+            "selected_retrieval_weight": retrieval_weight,
+            "selection": "normal validation Recall@10 after reranking",
+            "validation_recall_at_10": {str(k): v for k, v in blend_trials.items()},
+        },
         "data_split": {
             "timestamp_cutoffs_ms": quality["timestamp_cutoffs_ms"],
             "timestamp_cutoff_utc_dates": quality["timestamp_cutoff_utc_dates"],

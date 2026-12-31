@@ -91,7 +91,7 @@ def tune_retriever(
     checkpoint_path: Path,
     index_path: Path,
     device_name: str = "auto",
-    positive_targets: tuple[int, ...] = (30_000, 90_000),
+    positive_targets: tuple[int, ...] = (30_000, 90_000, 220_000),
     negative_ratio: int = 4,
     epochs: int = 5,
     batch_size: int = 1024,
@@ -121,7 +121,7 @@ def tune_retriever(
     selected_trial = "phase4_checkpoint"
 
     trials = [("bce", n) for n in positive_targets]
-    trials.append(("catalog_softmax", max(positive_targets)))
+    trials += [("catalog_softmax", n) for n in positive_targets]
     for objective, max_positive in trials:
         snapshot = None
         trial_train = train
