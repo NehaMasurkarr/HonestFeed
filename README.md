@@ -4,7 +4,7 @@ HonestFeed is an interview-scale short-video recommendation system built on Kuai
 
 ## Project status
 
-**Phase 4 — two-tower retrieval.** The PyTorch retriever, FAISS catalog index, holdout evaluation, and actual results are implemented and documented. Trained weights, indexes, and generated result files stay local and are excluded from Git.
+**Phase 5 — multi-task ranking.** A PyTorch ranker predicts watch time, likes and long views and reranks FAISS candidates. [Training and evaluation](docs/ranking.md) covers validation selection and separate normal and randomized holdouts. Checkpoints and generated reports stay local.
 
 ## Dataset
 
@@ -67,14 +67,14 @@ ruff check src tests scripts
 
 Training samples observed non-engaged normal impressions as negatives; defaults target 30,000 positives and a 1:4 positive-to-negative ratio. Spark's seeded Bernoulli sampler can return slightly different counts around those targets. The device defaults to MPS/CUDA when available and otherwise CPU; force CPU with `--device cpu`. Outputs are written under ignored `artifacts/retrieval/`: `two_tower.pt`, `videos.faiss`, `catalog.json`, and `evaluation.json`. Logged-bucket ranking metrics use the same candidate grouping as the baselines; separate FAISS full-catalog positive-retrieval metrics rank against all 7,583 videos. Both protocols and their limitations are described in [docs/retrieval.md](docs/retrieval.md).
 
+## Multi-task ranking
+
+After retrieval training, run the [Phase 5 CPU command](docs/ranking.md). The workflow compares retrieval objectives, selects a ranker checkpoint on validation and evaluates both test exposure groups. For tests on macOS, use `OMP_NUM_THREADS=1 python -m pytest -q`.
+
 ## Next components
 
-- Multi-task ranking and duration-aware watch-time prediction
-- Separate analysis of normal and randomized exposure
 - FastAPI inference service and a lightweight feed UI
 - Docker packaging and reproducible local evaluation
-
-Measured baseline and retrieval results are documented in [docs/baselines.md](docs/baselines.md) and [docs/retrieval.md](docs/retrieval.md). Full-catalog retrieval Recall@100 is low in this run; the logged-bucket comparison is not a substitute for full-catalog retrieval quality.
 
 ## Citation
 
